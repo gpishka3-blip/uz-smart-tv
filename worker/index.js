@@ -1,4 +1,4 @@
-const WORKER_VERSION = '2.1.0';
+const WORKER_VERSION = '2.2.0';
 
 const jsonRes = (data, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -55,12 +55,231 @@ function normalizeChannelName(name) {
     .toLowerCase();
 }
 
+const CATEGORY_ORDER = [
+  'Общие',
+  'Новости',
+  'Кино',
+  'Музыка',
+  'Спорт',
+  'Детские',
+  'Развлечения',
+  'Познавательные',
+  'Религия',
+  'Узбекистан',
+  'Россия',
+  'Беларусь'
+];
+
+const CATEGORY_PRIORITY = {
+  'Музыка': 1,
+  'Кино': 2,
+  'Спорт': 3,
+  'Детские': 4,
+  'Новости': 5,
+  'Познавательные': 6,
+  'Развлечения': 7,
+  'Религия': 8,
+  'Узбекистан': 9,
+  'Россия': 10,
+  'Беларусь': 11,
+  'Общие': 99
+};
+
+const RAW_GROUP_MAP = {
+  // Music
+  'music': 'Музыка',
+  'музыка': 'Музыка',
+  'музыкальные': 'Музыка',
+  'relax': 'Музыка',
+  'radio': 'Музыка',
+  'радио': 'Музыка',
+  // Movies & Series
+  'movies': 'Кино',
+  'movie': 'Кино',
+  'cinema': 'Кино',
+  'film': 'Кино',
+  'films': 'Кино',
+  'series': 'Кино',
+  'classic': 'Кино',
+  'кино': 'Кино',
+  'фильмы': 'Кино',
+  'сериалы': 'Кино',
+  'кино и сериалы': 'Кино',
+  // Sports
+  'sports': 'Спорт',
+  'sport': 'Спорт',
+  'спорт': 'Спорт',
+  'спортивные': 'Спорт',
+  // News
+  'news': 'Новости',
+  'business': 'Новости',
+  'weather': 'Новости',
+  'legislative': 'Новости',
+  'public': 'Новости',
+  'новости': 'Новости',
+  'информационные': 'Новости',
+  // Kids
+  'kids': 'Детские',
+  'children': 'Детские',
+  'animation': 'Детские',
+  'family': 'Детские',
+  'детские': 'Детские',
+  'детский': 'Детские',
+  'мультфильмы': 'Детские',
+  // Entertainment
+  'entertainment': 'Развлечения',
+  'comedy': 'Развлечения',
+  'lifestyle': 'Развлечения',
+  'cooking': 'Развлечения',
+  'shop': 'Развлечения',
+  'shopping': 'Развлечения',
+  'show': 'Развлечения',
+  'развлечения': 'Развлечения',
+  'развлекательные': 'Развлечения',
+  'юмор': 'Развлечения',
+  // Documentary / Education / Culture
+  'documentary': 'Познавательные',
+  'education': 'Познавательные',
+  'educational': 'Познавательные',
+  'science': 'Познавательные',
+  'culture': 'Познавательные',
+  'travel': 'Познавательные',
+  'outdoor': 'Познавательные',
+  'auto': 'Познавательные',
+  'history': 'Познавательные',
+  'nature': 'Познавательные',
+  'познавательные': 'Познавательные',
+  'наука': 'Познавательные',
+  'история': 'Познавательные',
+  'культура': 'Познавательные',
+  'документальные': 'Познавательные',
+  'природа': 'Познавательные',
+  'образование': 'Познавательные',
+  // Religion
+  'religious': 'Религия',
+  'religion': 'Религия',
+  'религия': 'Религия',
+  'религиозные': 'Религия',
+  // Countries (kept when explicitly set and channel doesn't match a specific genre)
+  'узбекистан': 'Узбекистан',
+  'uzbekistan': 'Узбекистан',
+  'россия': 'Россия',
+  'russia': 'Россия',
+  'беларусь': 'Беларусь',
+  'belarus': 'Беларусь',
+  // General / fallback
+  'general': 'Общие',
+  'undefined': 'Общие',
+  'other': 'Общие',
+  'misc': 'Общие',
+  'импорт': 'Общие',
+  'общие': 'Общие'
+};
+
+const NAME_CATEGORY_RULES = [
+  {
+    category: 'Музыка',
+    re: /(^|[^a-zа-яё0-9])(music|muztv|muz\s*tv|muz-tv|mtv|ru\.?\s*tv|bridge|europa\s*plus|nrj|dfm|love\s*radio|retro\s*fm|shanson|zhara|tnt\s*music|1hd\s*music|musicbox|music\s*box|club\s*tv|dance\s*tv|hit\s*tv|pop\s*tv|rock\s*tv|vh1|trace|mezzo|stingray|muzon|navo|yoshlar\s*music|a-one|муз[\s\-]?тв|музыка|муз|жара|шансон|европа\s*плюс|ретро\s*fm|ля[\s\-]?минор|хит|мелодия|клип|радио|эстрада|наше\s*тв|russian\s*music)(?=$|[^a-zа-яё0-9])/i
+  },
+  {
+    category: 'Спорт',
+    re: /(^|[^a-zа-яё0-9])(sport|sports|match|матч|футбол|football|futbol|soccer|eurosport|евроспорт|fight|ufc|box|бокс|khl|кхл|nba|nhl|hockey|хоккей|viasat\s*sport|setanta|сетанта|qazsport|idman|x\s*sport|авто\s*плюс|точка\s*отрыва|боец|арена|премьер)(?=$|[^a-zа-яё0-9])/i
+  },
+  {
+    category: 'Детские',
+    re: /(^|[^a-zа-яё0-9])(kids|детск[а-яё]*|карусель|karusel|мульт[а-яё]*|дисней|disney|nickelodeon|nick\s*jr|cartoon|ti\s*ji|tiji|gulli|детский\s*мир|супергерои|уникум|малыш|рыжий|лунтик|baby|junior|bolajon|aqlvoy)(?=$|[^a-zа-яё0-9])/i
+  },
+  {
+    category: 'Кино',
+    re: /(^|[^a-zа-яё0-9])(cinema|movie|movies|film|films|кино[а-яё]*|фильм[а-яё]*|сериал[а-яё]*|series|tv\s*1000|tv1000|dom\s*kino|дом\s*кино|мосфильм|победа|роман|комедия|боевик|фантастика|иллюзион|viju|vip\s*megahit|vip\s*premiere|star\s*cinema|nasha\s*tema|kino\s*tv|kinopokaz|амедиа|amedia|fox|paramount|sony\s*sci|sony\s*turbo|fenix|феникс|драма|триллер|мистерия|наше\s*новое\s*кино|индийское\s*кино|eurokino|еврокино|zo['’]?r\s*kino|milliy\s*kino|sevimli\s*kino)(?=$|[^a-zа-яё0-9])/i
+  },
+  {
+    category: 'Новости',
+    re: /(^|[^a-zа-яё0-9])(news|новости|вести|россия\s*24|rossiya\s*24|рбк|rbc|мир\s*24|евроньюс|euronews|cnn|bbc|rt|iz\.ru|известия|москва\s*24|твк\s*24|беларусь\s*24|24\.kz|хабар\s*24|uzreport|o['’]?zbekiston\s*24|sevimli\s*news|информ[а-яё]*|business|бизнес|погода|weather)(?=$|[^a-zа-яё0-9])/i
+  },
+  {
+    category: 'Познавательные',
+    re: /(^|[^a-zа-яё0-9])(discovery|national\s*geographic|nat\s*geo|history|история|наука|science|animal\s*planet|viasat\s*explore|viasat\s*history|viasat\s*nature|моя\s*планета|планета|звезда|культура|россия\s*к|эко|живая\s*планета|техно|авто|охота|рыбалка|путешеств[а-яё]*|travel|приключения|домашние\s*животные|усадьба|здоровое\s*тв|доктор|арсенал|оружие|единоборства|дикий|zoo|фауна|дискавери|познавательн[а-яё]*|geografiya|madaniyat|dunyo\s*bo['’]?ylab|tarix)(?=$|[^a-zа-яё0-9])/i
+  },
+  {
+    category: 'Религия',
+    re: /(^|[^a-zа-яё0-9])(спас|союз|вера|православ[а-яё]*|ислам|islam|muslim|мусульм[а-яё]*|христ[а-яё]*|три\s*ангела|tbn|тбн|религ[а-яё]*|церков[а-яё]*|al[-\s]*iman|hikmat|hidoyat|muftiyat)(?=$|[^a-zа-яё0-9])/i
+  },
+  {
+    category: 'Развлечения',
+    re: /(^|[^a-zа-яё0-9])(тнт|стс|пятница|суббота|перец|рен\s*тв|ren\s*tv|тв-3|тв\s*3|домашний|квн|tnt\s*4|тнт4|ctc\s*love|стс\s*love|comedy|комеди|еда|кухня|food|shop|магазин|ювелирочка|leomax|леомакс|sarafan|сарафан|развлеч[а-яё]*|ностальгия)(?=$|[^a-zа-яё0-9])/i
+  }
+];
+
+function inferCategoryByName(name) {
+  const s = String(name || '');
+  for (const rule of NAME_CATEGORY_RULES) {
+    if (rule.re.test(s)) return rule.category;
+  }
+  return '';
+}
+
+function normalizeCategory(rawGroup, channelName = '') {
+  const raw = String(rawGroup || '').trim();
+  const byName = inferCategoryByName(channelName);
+
+  // Split multi-group values from iptv-org (e.g. "Entertainment;Music")
+  const parts = raw
+    .split(/[;|,/]+/)
+    .map(p => p.trim().toLowerCase())
+    .filter(Boolean);
+
+  const mapped = [];
+  for (const p of parts) {
+    const hit = RAW_GROUP_MAP[p];
+    if (hit) {
+      mapped.push(hit);
+    }
+  }
+
+  // Pick the most specific mapped category
+  if (mapped.length > 0) {
+    mapped.sort((a, b) => (CATEGORY_PRIORITY[a] || 50) - (CATEGORY_PRIORITY[b] || 50));
+    const best = mapped[0];
+    // If group-title is generic or country-only, let name-based classifier promote to Music/Movies/etc.
+    if (byName && (best === 'Общие' || best === 'Развлечения' || best === 'Россия' || best === 'Беларусь' || best === 'Узбекистан')) {
+      return byName;
+    }
+    return best;
+  }
+
+  // Unknown group-title: try name inference, else keep cleaned Cyrillic/custom group or fallback
+  if (byName) return byName;
+  if (raw && raw.toLowerCase() !== 'undefined' && raw.toLowerCase() !== 'general') {
+    return raw.slice(0, 80);
+  }
+  return 'Общие';
+}
+
+function getCategoryRank(cat) {
+  const idx = CATEGORY_ORDER.indexOf(cat);
+  return idx >= 0 ? idx : 100;
+}
+
+function sortChannels(rows) {
+  return [...(rows || [])].sort((a, b) => {
+    const ra = getCategoryRank(a.country);
+    const rb = getCategoryRank(b.country);
+    if (ra !== rb) return ra - rb;
+    const ca = String(a.country || '').localeCompare(String(b.country || ''), 'ru');
+    if (ca !== 0) return ca;
+    const na = String(a.name || '').localeCompare(String(b.name || ''), 'ru');
+    if (na !== 0) return na;
+    return (a.id || 0) - (b.id || 0);
+  });
+}
+
 function parseM3u(text, fallbackCountry = 'Общие', forceAdult = false) {
   const lines = String(text || '').split(/\r?\n/);
   const out = [];
   const seenUrls = new Set();
   let name = null;
-  let country = fallbackCountry;
+  let rawGroup = fallbackCountry;
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -69,10 +288,12 @@ function parseM3u(text, fallbackCountry = 'Общие', forceAdult = false) {
       const comma = line.lastIndexOf(',');
       name = comma >= 0 ? line.slice(comma + 1).trim() : null;
       const g = line.match(/group-title="([^"]*)"/i);
-      country = forceAdult ? '18+' : (g && g[1].trim() ? g[1].trim() : fallbackCountry);
+      rawGroup = forceAdult ? '18+' : (g && g[1].trim() ? g[1].trim() : fallbackCountry);
     } else if (line.startsWith('https://') && name) {
       const cleanName = name.replace(/[\r\n"]/g, '').trim();
-      const cleanCountry = forceAdult ? '18+' : (country.replace(/[\r\n"]/g, '').trim() || fallbackCountry);
+      const cleanCountry = forceAdult
+        ? '18+'
+        : normalizeCategory(rawGroup.replace(/[\r\n"]/g, '').trim(), cleanName);
       if (cleanName && isValidHttpsUrl(line) && !seenUrls.has(line)) {
         seenUrls.add(line);
         out.push({
@@ -83,7 +304,7 @@ function parseM3u(text, fallbackCountry = 'Общие', forceAdult = false) {
         });
       }
       name = null;
-      country = fallbackCountry;
+      rawGroup = fallbackCountry;
     }
   }
   return out;
@@ -180,6 +401,7 @@ const ADMIN_HTML = `<!doctype html>
     border:1px solid var(--border); color:var(--muted);
   }
   .pill.on { color:#6ee7b7; border-color:rgba(16,185,129,.5); background:rgba(16,185,129,.12); }
+  .pill.cat { color:#7dd3fc; border-color:rgba(56,189,248,.4); background:rgba(56,189,248,.1); }
   .pill.adult { color:#fda4af; border-color:rgba(244,63,94,.5); background:rgba(244,63,94,.12); }
   .msg {
     padding:8px 10px; border-radius:10px; font-size:12px; display:none;
@@ -231,16 +453,22 @@ const ADMIN_HTML = `<!doctype html>
     <div id="tabList" class="card">
       <div class="row-nowrap">
         <input id="searchInput" style="flex:1;min-width:0;" type="text" placeholder="Поиск канала...">
-        <select id="filterSelect" style="width:98px;flex-shrink:0;">
+        <select id="filterSelect" style="width:82px;flex-shrink:0;">
           <option value="all">Все</option>
           <option value="on">Вкл</option>
           <option value="off">Выкл</option>
         </select>
         <button id="reloadBtn" class="small" style="flex-shrink:0;padding:9px 10px;" type="button" title="Обновить">↻</button>
       </div>
+      <div class="row-nowrap">
+        <select id="catFilterSelect" style="flex:1;">
+          <option value="all">Все категории</option>
+        </select>
+        <button id="recatBtn" class="small ok" type="button">Рассортировать по категориям</button>
+      </div>
       <div class="row">
         <button id="dedupeBtn" class="small warn" type="button">Очистить дубликаты</button>
-        <span class="muted">Удаляет повторы по названию (игнорируя 1080p/HD/скобки)</span>
+        <span class="muted">Авто-сортировка переводит группы iptv-org на русский и отправляет музыку в «Музыка».</span>
       </div>
       <div id="channelList" style="display:flex;flex-direction:column;gap:8px;"></div>
     </div>
@@ -249,7 +477,21 @@ const ADMIN_HTML = `<!doctype html>
     <div id="tabAdd" class="card hidden">
       <div style="font-weight:700;">Добавить канал</div>
       <input id="addName" type="text" placeholder="Название (например: Кино ТВ)">
-      <input id="addCountry" type="text" placeholder="Страна / категория (например: Россия)">
+      <input id="addCountry" list="catOptions" type="text" placeholder="Категория (например: Музыка, Кино, Спорт)">
+      <datalist id="catOptions">
+        <option value="Общие"></option>
+        <option value="Новости"></option>
+        <option value="Кино"></option>
+        <option value="Музыка"></option>
+        <option value="Спорт"></option>
+        <option value="Детские"></option>
+        <option value="Развлечения"></option>
+        <option value="Познавательные"></option>
+        <option value="Религия"></option>
+        <option value="Узбекистан"></option>
+        <option value="Россия"></option>
+        <option value="Беларусь"></option>
+      </datalist>
       <input id="addUrl" type="url" placeholder="https://.../playlist.m3u8">
       <button id="addSaveBtn" class="primary" type="button">Сохранить канал</button>
     </div>
@@ -257,10 +499,10 @@ const ADMIN_HTML = `<!doctype html>
     <!-- Tab: Bulk Import Regular -->
     <div id="tabImport" class="card hidden">
       <div style="font-weight:700;">Массовый импорт M3U</div>
-      <div class="muted">Добавятся только уникальные https:// потоки (дубликаты URL пропускаются автоматически).</div>
-      <input id="impUrl" type="url" placeholder="https://example.com/playlist.m3u">
+      <div class="muted">Добавляются только уникальные https:// потоки. Категории автоматически переводятся и сортируются (до 1000 за импорт).</div>
+      <input id="impUrl" type="url" placeholder="https://iptv-org.github.io/iptv/regions/cis.m3u">
       <button id="impUrlBtn" type="button">Загрузить по ссылке</button>
-      <textarea id="impText" placeholder="#EXTM3U&#10;#EXTINF:-1 group-title=&quot;Россия&quot;,Канал&#10;https://.../index.m3u8"></textarea>
+      <textarea id="impText" placeholder="#EXTM3U&#10;#EXTINF:-1 group-title=&quot;Music&quot;,Канал&#10;https://.../index.m3u8"></textarea>
       <button id="impTextBtn" class="primary" type="button">Импортировать текст</button>
     </div>
 
@@ -308,6 +550,7 @@ const ADMIN_HTML = `<!doctype html>
 
 <script>
 const LS_TOKEN = 'uz_smart_tv_admin_token';
+const STD_CATS = ['Общие','Новости','Кино','Музыка','Спорт','Детские','Развлечения','Познавательные','Религия','Узбекистан','Россия','Беларусь'];
 let token = '';
 let allChannels = [];
 let adultEnabled = false;
@@ -322,7 +565,7 @@ function showMsg(elId, text, type = 'ok') {
   el.className = 'msg show ' + type;
   if (elId === 'globalMsg') {
     clearTimeout(window._msgT);
-    window._msgT = setTimeout(() => el.classList.remove('show'), 4000);
+    window._msgT = setTimeout(() => el.classList.remove('show'), 5000);
   }
 }
 
@@ -379,7 +622,29 @@ async function refreshAll() {
   adultEnabled = Boolean(stData.adult_enabled);
   pinSet = Boolean(stData.pin_set);
   renderAdultControls();
+  renderCategoryFilter();
   renderList();
+}
+
+function renderCategoryFilter() {
+  const sel = $('catFilterSelect');
+  const prev = sel.value || 'all';
+  const counts = {};
+  for (const c of allChannels) {
+    if (Number(c.is_adult) === 1) continue;
+    counts[c.country] = (counts[c.country] || 0) + 1;
+  }
+  const cats = Object.keys(counts).sort((a, b) => {
+    const ia = STD_CATS.indexOf(a);
+    const ib = STD_CATS.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b, 'ru');
+  });
+  sel.innerHTML = '<option value="all">Все категории</option>' +
+    cats.map(cat => \`<option value="\${esc(cat)}">\${esc(cat)} (\${counts[cat]})</option>\`).join('');
+  if (prev === 'all' || cats.includes(prev)) sel.value = prev;
 }
 
 function renderAdultControls() {
@@ -401,12 +666,16 @@ function renderChannelCard(c) {
     <div class="ch-top">
       <div style="min-width:0;flex:1;">
         <div class="ch-name">\${esc(c.name)}</div>
-        <div class="ch-meta">\${esc(c.country)} · \${esc(c.url)}</div>
+        <div class="ch-meta">\${esc(c.url)}</div>
       </div>
-      <span class="pill \${on ? (adult ? 'adult' : 'on') : ''}">\${on ? (adult ? '18+' : 'В эфире') : 'Выкл'}</span>
+      <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+        \${adult ? '' : \`<span class="pill cat">\${esc(c.country)}</span>\`}
+        <span class="pill \${on ? (adult ? 'adult' : 'on') : ''}">\${on ? (adult ? '18+' : 'В эфире') : 'Выкл'}</span>
+      </div>
     </div>
     <div class="row">
       <button class="small \${on ? '' : 'ok'}" type="button" data-act="toggle" data-id="\${c.id}" data-next="\${on ? 0 : 1}">\${on ? 'Выключить' : 'Включить'}</button>
+      \${adult ? '' : \`<button class="small" type="button" data-act="cat" data-id="\${c.id}" data-cat="\${esc(c.country)}">Категория</button>\`}
       <button class="small" type="button" data-act="check" data-id="\${c.id}" data-url="\${esc(c.url)}">Проверить</button>
       <button class="small danger" type="button" data-act="del" data-id="\${c.id}">Удалить</button>
       <span class="muted" id="chk-\${c.id}"></span>
@@ -426,9 +695,11 @@ function renderList() {
 
   const q = $('searchInput').value.trim().toLowerCase();
   const f = $('filterSelect').value;
+  const catF = $('catFilterSelect').value;
   const shown = regular.filter(c => {
     if (f === 'on' && c.enabled !== 1) return false;
     if (f === 'off' && c.enabled === 1) return false;
+    if (catF !== 'all' && c.country !== catF) return false;
     if (q && !c.name.toLowerCase().includes(q) && !c.country.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -455,10 +726,23 @@ async function handleCardClick(e) {
       if (ch) ch.enabled = enabled;
       renderList();
       showMsg('globalMsg', enabled ? 'Канал включён' : 'Канал выключен', 'ok');
+    } else if (act === 'cat') {
+      const cur = btn.dataset.cat || 'Общие';
+      const next = prompt('Новая категория (' + STD_CATS.join(', ') + '):', cur);
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed) return;
+      await api('/admin/channels/' + id, { method: 'PATCH', body: JSON.stringify({ country: trimmed }) });
+      const ch = allChannels.find(x => x.id === id);
+      if (ch) ch.country = trimmed;
+      renderCategoryFilter();
+      renderList();
+      showMsg('globalMsg', 'Категория обновлена: ' + trimmed, 'ok');
     } else if (act === 'del') {
       if (!confirm('Удалить этот канал из базы?')) return;
       await api('/admin/channels/' + id, { method: 'DELETE' });
       allChannels = allChannels.filter(x => x.id !== id);
+      renderCategoryFilter();
       renderList();
       showMsg('globalMsg', 'Канал удалён', 'ok');
     } else if (act === 'check') {
@@ -481,6 +765,19 @@ $('logoutBtn').onclick = () => logout();
 $('reloadBtn').onclick = () => refreshAll().then(() => showMsg('globalMsg', 'Список обновлён', 'ok')).catch(e => showMsg('globalMsg', e.message, 'err'));
 $('searchInput').oninput = renderList;
 $('filterSelect').onchange = renderList;
+$('catFilterSelect').onchange = renderList;
+
+$('recatBtn').onclick = async () => {
+  if (!confirm('Автоматически рассортировать все каналы по категориям (Музыка, Кино, Спорт, Новости, Детские и т.д.)?')) return;
+  try {
+    const r = await api('/admin/recategorize', { method: 'POST' });
+    await refreshAll();
+    const parts = Object.entries(r.summary || {}).map(([k, v]) => k + ': ' + v).join(', ');
+    showMsg('globalMsg', 'Пересортировано каналов: ' + r.updated + (parts ? ' (' + parts + ')' : ''), 'ok');
+  } catch (e) {
+    showMsg('globalMsg', e.message, 'err');
+  }
+};
 
 $('dedupeBtn').onclick = async () => {
   if (!confirm('Удалить дубликаты каналов с одинаковым названием? (оставив активные записи)')) return;
@@ -622,23 +919,23 @@ export default {
       });
     }
 
-    // Public playlist strictly EXCLUDES all 18+ channels
+    // Public playlist strictly EXCLUDES all 18+ channels and sorts categories cleanly
     if (path === '/playlist.m3u' && req.method === 'GET') {
       let results = [];
       try {
         const res = await env.DB.prepare(
-          'SELECT name, country, url FROM channels WHERE enabled=1 AND COALESCE(is_adult,0)=0 ORDER BY country, name, id'
+          'SELECT id, name, country, url FROM channels WHERE enabled=1 AND COALESCE(is_adult,0)=0'
         ).all();
         results = res.results || [];
       } catch {
-        // Fallback before migration runs
         const res = await env.DB.prepare(
-          'SELECT name, country, url FROM channels WHERE enabled=1 ORDER BY country, name, id'
+          'SELECT id, name, country, url FROM channels WHERE enabled=1'
         ).all();
         results = res.results || [];
       }
+      const sorted = sortChannels(results);
       const body = '#EXTM3U\n' +
-        results.map(c => `#EXTINF:-1 group-title="${c.country}",${c.name}\n${c.url}`).join('\n') +
+        sorted.map(c => `#EXTINF:-1 group-title="${c.country}",${c.name}\n${c.url}`).join('\n') +
         '\n';
       return textRes(body, 200, 'audio/x-mpegurl; charset=utf-8');
     }
@@ -720,14 +1017,14 @@ export default {
         const { results } = await env.DB.prepare(
           'SELECT id, name, country, url, enabled, COALESCE(is_adult,0) AS is_adult FROM channels ORDER BY is_adult, enabled DESC, country, name, id'
         ).all();
-        return jsonRes({ channels: results || [] });
+        return jsonRes({ channels: sortChannels(results || []) });
       }
 
       if (path === '/admin/channels' && req.method === 'POST') {
         try {
           const { name, country, url, is_adult } = await req.json();
           const adultFlag = is_adult ? 1 : 0;
-          const grp = adultFlag ? '18+' : country;
+          const grp = adultFlag ? '18+' : normalizeCategory(country, name);
           if (!isValidField(name, 120) || !isValidField(grp, 80) || !isValidHttpsUrl(url)) {
             return jsonRes({ error: 'Заполни название, категорию и корректную https:// ссылку' }, 400);
           }
@@ -746,10 +1043,33 @@ export default {
         const id = Number(idMatch[1]);
         if (req.method === 'PATCH') {
           try {
-            const { enabled } = await req.json();
-            const val = enabled ? 1 : 0;
-            await env.DB.prepare('UPDATE channels SET enabled=? WHERE id=?').bind(val, id).run();
-            return jsonRes({ ok: true, enabled: val });
+            const body = await req.json();
+            const sets = [];
+            const vals = [];
+            if (typeof body.enabled !== 'undefined') {
+              sets.push('enabled=?');
+              vals.push(body.enabled ? 1 : 0);
+            }
+            if (typeof body.country === 'string') {
+              if (!isValidField(body.country, 80)) {
+                return jsonRes({ error: 'Некорректная категория' }, 400);
+              }
+              sets.push('country=?');
+              vals.push(body.country.trim());
+            }
+            if (typeof body.name === 'string') {
+              if (!isValidField(body.name, 120)) {
+                return jsonRes({ error: 'Некорректное название' }, 400);
+              }
+              sets.push('name=?');
+              vals.push(body.name.trim());
+            }
+            if (sets.length === 0) {
+              return jsonRes({ error: 'Нет полей для обновления' }, 400);
+            }
+            vals.push(id);
+            await env.DB.prepare(`UPDATE channels SET ${sets.join(', ')} WHERE id=?`).bind(...vals).run();
+            return jsonRes({ ok: true });
           } catch {
             return jsonRes({ error: 'Ошибка обновления' }, 400);
           }
@@ -757,6 +1077,33 @@ export default {
         if (req.method === 'DELETE') {
           await env.DB.prepare('DELETE FROM channels WHERE id=?').bind(id).run();
           return jsonRes({ ok: true });
+        }
+      }
+
+      if (path === '/admin/recategorize' && req.method === 'POST') {
+        try {
+          const { results } = await env.DB.prepare(
+            'SELECT id, name, country, COALESCE(is_adult,0) AS is_adult FROM channels WHERE COALESCE(is_adult,0)=0'
+          ).all();
+          const updates = [];
+          const summary = {};
+          for (const row of (results || [])) {
+            const nextCat = normalizeCategory(row.country, row.name);
+            summary[nextCat] = (summary[nextCat] || 0) + 1;
+            if (nextCat !== row.country) {
+              updates.push({ id: row.id, country: nextCat });
+            }
+          }
+          if (updates.length > 0) {
+            const stmt = env.DB.prepare('UPDATE channels SET country=? WHERE id=?');
+            const batch = updates.map(u => stmt.bind(u.country, u.id));
+            for (let i = 0; i < batch.length; i += 50) {
+              await env.DB.batch(batch.slice(i, i + 50));
+            }
+          }
+          return jsonRes({ ok: true, updated: updates.length, total: (results || []).length, summary });
+        } catch {
+          return jsonRes({ error: 'Ошибка сортировки категорий' }, 400);
         }
       }
 
@@ -832,7 +1179,7 @@ export default {
             uniqueNew.push(item);
           }
 
-          const limited = uniqueNew.slice(0, 300);
+          const limited = uniqueNew.slice(0, 1000);
           if (limited.length > 0) {
             const stmt = env.DB.prepare(
               'INSERT INTO channels(name, country, url, enabled, is_adult) VALUES(?, ?, ?, 1, ?) ' +
