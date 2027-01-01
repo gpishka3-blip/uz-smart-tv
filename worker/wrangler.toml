@@ -1,0 +1,8 @@
+name = "uz-smart-tv"
+main = "index.js"
+compatibility_date = "2026-01-01"
+preview_urls = false
+[[d1_databases]]
+binding = "DB"
+database_name = "uz-smart-tv-db"
+database_id = "9abacdb2-7b7d-40a0-b030-0bb50b2f7631"
