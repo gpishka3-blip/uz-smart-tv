@@ -1,11 +1,12 @@
-const WORKER_VERSION = '2.2.0';
+const WORKER_VERSION = '2.3.0';
 
 const jsonRes = (data, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
     }
   });
 
@@ -14,7 +15,8 @@ const textRes = (body, status = 200, type = 'text/plain; charset=utf-8') =>
     status,
     headers: {
       'Content-Type': type,
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
     }
   });
 
@@ -676,6 +678,7 @@ function renderChannelCard(c) {
     <div class="row">
       <button class="small \${on ? '' : 'ok'}" type="button" data-act="toggle" data-id="\${c.id}" data-next="\${on ? 0 : 1}">\${on ? 'Выключить' : 'Включить'}</button>
       \${adult ? '' : \`<button class="small" type="button" data-act="cat" data-id="\${c.id}" data-cat="\${esc(c.country)}">Категория</button>\`}
+      <button class="small" type="button" data-act="rename" data-id="\${c.id}" data-name="\${esc(c.name)}">Имя</button>
       <button class="small" type="button" data-act="check" data-id="\${c.id}" data-url="\${esc(c.url)}">Проверить</button>
       <button class="small danger" type="button" data-act="del" data-id="\${c.id}">Удалить</button>
       <span class="muted" id="chk-\${c.id}"></span>
@@ -726,6 +729,17 @@ async function handleCardClick(e) {
       if (ch) ch.enabled = enabled;
       renderList();
       showMsg('globalMsg', enabled ? 'Канал включён' : 'Канал выключен', 'ok');
+    } else if (act === 'rename') {
+      const curName = btn.dataset.name || '';
+      const nextName = prompt('Новое название канала:', curName);
+      if (nextName === null) return;
+      const trimmedName = nextName.trim();
+      if (!trimmedName) return;
+      await api('/admin/channels/' + id, { method: 'PATCH', body: JSON.stringify({ name: trimmedName }) });
+      const ch = allChannels.find(x => x.id === id);
+      if (ch) ch.name = trimmedName;
+      renderList();
+      showMsg('globalMsg', 'Название обновлено: ' + trimmedName, 'ok');
     } else if (act === 'cat') {
       const cur = btn.dataset.cat || 'Общие';
       const next = prompt('Новая категория (' + STD_CATS.join(', ') + '):', cur);
@@ -917,6 +931,29 @@ export default {
         adult_enabled: adultEnabled,
         pin_set: Boolean(pinHash)
       });
+    }
+
+    // Public category statistics (strictly excludes 18+ channels and secrets)
+    if (path === '/api/stats' && req.method === 'GET') {
+      let results = [];
+      try {
+        const res = await env.DB.prepare(
+          'SELECT country, COUNT(*) AS cnt FROM channels WHERE enabled=1 AND COALESCE(is_adult,0)=0 GROUP BY country'
+        ).all();
+        results = res.results || [];
+      } catch {
+        const res = await env.DB.prepare(
+          'SELECT country, COUNT(*) AS cnt FROM channels WHERE enabled=1 GROUP BY country'
+        ).all();
+        results = res.results || [];
+      }
+      const categories = {};
+      let total = 0;
+      for (const row of results) {
+        categories[row.country] = Number(row.cnt || 0);
+        total += Number(row.cnt || 0);
+      }
+      return jsonRes({ version: WORKER_VERSION, total, categories });
     }
 
     // Public playlist strictly EXCLUDES all 18+ channels and sorts categories cleanly

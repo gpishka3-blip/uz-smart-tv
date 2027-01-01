@@ -62,6 +62,8 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -146,6 +148,8 @@ public class MainActivity extends Activity {
     private View sidebarDivider;
     private Spinner groups;
     private ImageButton favFilterBtn;
+    private TextView searchBtn;
+    private TextView dialBadge;
     private ChannelAdapter adapter;
 
     // YouTube-style overlay HUD inside player
@@ -157,6 +161,13 @@ public class MainActivity extends Activity {
     private ImageButton hudFullscreenBtn;
 
     private Channel current;
+    private Channel previousChannel;
+    private String searchQuery = "";
+    private String currentVideoRes = "";
+    private int resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT;
+    private int sleepMinutes = 0;
+    private long sleepDeadlineMs = 0L;
+    private final StringBuilder dialBuffer = new StringBuilder();
     private int source = 0;
     private int retries = 0;
     private int generation = 0;
@@ -178,6 +189,46 @@ public class MainActivity extends Activity {
     private final Runnable hideHudTask = () -> {
         if (isFullscreen && bottomHud != null) {
             bottomHud.setVisibility(View.GONE);
+        }
+    };
+
+    private final Runnable dialCommitTask = () -> {
+        String numStr = dialBuffer.toString();
+        dialBuffer.setLength(0);
+        if (dialBadge != null) {
+            dialBadge.setVisibility(View.GONE);
+        }
+        try {
+            int num = Integer.parseInt(numStr);
+            if (num >= 1 && num <= shown.size()) {
+                play(shown.get(num - 1));
+            } else {
+                updateHudText("Канал №" + num + " не найден", COL_WARN);
+                showHud();
+            }
+        } catch (NumberFormatException ignored) {
+        }
+    };
+
+    private final Runnable sleepCheckTask = new Runnable() {
+        @Override
+        public void run() {
+            if (sleepMinutes <= 0 || sleepDeadlineMs <= 0L) {
+                return;
+            }
+            long remainMs = sleepDeadlineMs - System.currentTimeMillis();
+            if (remainMs <= 0L) {
+                sleepMinutes = 0;
+                sleepDeadlineMs = 0L;
+                if (player != null) {
+                    player.pause();
+                }
+                updateHudText("Таймер сна — выключение", COL_WARN);
+                showHud();
+                handler.postDelayed(() -> finish(), 800L);
+            } else {
+                handler.postDelayed(this, Math.min(remainMs, 15_000L));
+            }
         }
     };
 
@@ -402,6 +453,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("tv", MODE_PRIVATE);
         fav.addAll(prefs.getStringSet("fav", new HashSet<>()));
         weak = prefs.getBoolean("weak", true);
+        resizeMode = prefs.getInt("resize_mode", AspectRatioFrameLayout.RESIZE_MODE_FIT);
 
         reloadAllChannels(prefs.getString("import", ""));
 
@@ -439,6 +491,22 @@ public class MainActivity extends Activity {
         title.setTypeface(null, Typeface.BOLD);
         title.setTextColor(COL_TEXT_PRIMARY);
         header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        searchBtn = new TextView(this);
+        searchBtn.setText("Поиск");
+        searchBtn.setTextSize(11);
+        searchBtn.setTypeface(null, Typeface.BOLD);
+        searchBtn.setTextColor(COL_TEXT_PRIMARY);
+        searchBtn.setGravity(Gravity.CENTER);
+        searchBtn.setBackground(focusableBg(COL_SURFACE, Color.parseColor("#243147"), COL_BORDER, 9));
+        searchBtn.setPadding(dp(9), dp(0), dp(9), dp(0));
+        searchBtn.setId(View.generateViewId());
+        searchBtn.setFocusable(true);
+        searchBtn.setFocusableInTouchMode(false);
+        searchBtn.setOnClickListener(v -> showSearchDialog());
+        LinearLayout.LayoutParams sBtnLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
+        sBtnLp.rightMargin = dp(6);
+        header.addView(searchBtn, sBtnLp);
 
         ImageButton settingsBtn = new ImageButton(this);
         settingsBtn.setImageResource(R.drawable.ic_settings);
@@ -536,8 +604,22 @@ public class MainActivity extends Activity {
         video.setUseController(false);
         video.setKeepContentOnPlayerReset(true);
         video.setBackgroundColor(Color.BLACK);
+        video.setResizeMode(resizeMode);
         playerPane.addView(video, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        dialBadge = new TextView(this);
+        dialBadge.setVisibility(View.GONE);
+        dialBadge.setTextSize(34);
+        dialBadge.setTypeface(null, Typeface.BOLD);
+        dialBadge.setTextColor(Color.WHITE);
+        dialBadge.setPadding(dp(20), dp(10), dp(20), dp(10));
+        dialBadge.setBackground(roundRect(Color.parseColor("#CC0F172A"), COL_ACCENT, 2, 12));
+        FrameLayout.LayoutParams dialLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        dialLp.setMargins(0, dp(22), dp(22), 0);
+        playerPane.addView(dialBadge, dialLp);
 
         // Tap anywhere on video to show/hide HUD in fullscreen
         video.setOnClickListener(v -> toggleHud());
@@ -631,11 +713,15 @@ public class MainActivity extends Activity {
         groups.setNextFocusUpId(settingsBtn.getId());
 
         favFilterBtn.setNextFocusLeftId(groups.getId());
-        favFilterBtn.setNextFocusRightId(settingsBtn.getId());
+        favFilterBtn.setNextFocusRightId(searchBtn.getId());
         favFilterBtn.setNextFocusDownId(list.getId());
         favFilterBtn.setNextFocusUpId(settingsBtn.getId());
 
-        settingsBtn.setNextFocusLeftId(favFilterBtn.getId());
+        searchBtn.setNextFocusLeftId(favFilterBtn.getId());
+        searchBtn.setNextFocusRightId(settingsBtn.getId());
+        searchBtn.setNextFocusDownId(favFilterBtn.getId());
+
+        settingsBtn.setNextFocusLeftId(searchBtn.getId());
         settingsBtn.setNextFocusDownId(favFilterBtn.getId());
         settingsBtn.setNextFocusRightId(hudFavBtn.getId());
 
@@ -746,9 +832,20 @@ public class MainActivity extends Activity {
         };
         spinAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         groups.setAdapter(spinAdapter);
+        String savedGroup = prefs.getString("last_group", "Все");
+        ArrayList<String> groupList = new ArrayList<>(groupSet);
+        int savedIdx = groupList.indexOf(savedGroup);
+        if (savedIdx >= 0 && !"18+".equals(savedGroup)) {
+            groups.setSelection(savedIdx, false);
+        }
         groups.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                Object item = parent.getItemAtPosition(pos);
+                String gName = item != null ? String.valueOf(item) : "Все";
+                if (!"18+".equals(gName)) {
+                    prefs.edit().putString("last_group", gName).apply();
+                }
                 refresh();
             }
 
@@ -774,7 +871,10 @@ public class MainActivity extends Activity {
                 }
                 boolean matchesGroup = "Все".equals(g) || g.equals(c.group);
                 boolean matchesFav = !favFilterOn || fav.contains(c.name);
-                if (matchesGroup && matchesFav) {
+                boolean matchesSearch = searchQuery.isEmpty()
+                        || c.name.toLowerCase(Locale.ROOT).contains(searchQuery)
+                        || c.group.toLowerCase(Locale.ROOT).contains(searchQuery);
+                if (matchesGroup && matchesFav && matchesSearch) {
                     shown.add(c);
                 }
             }
@@ -798,7 +898,15 @@ public class MainActivity extends Activity {
         lastDotColor = dotColor;
         hudTitle.setText(current == null ? "Выберите канал" : current.name);
         String modeLabel = weak ? "Эконом 480p" : "Авто HD";
-        hudSubtitle.setText(stateText + "  •  " + modeLabel);
+        if (!currentVideoRes.isEmpty()) {
+            modeLabel += " (" + currentVideoRes + ")";
+        }
+        String extra = "";
+        if (sleepMinutes > 0 && sleepDeadlineMs > 0L) {
+            long minLeft = Math.max(1L, (sleepDeadlineMs - System.currentTimeMillis() + 59_999L) / 60_000L);
+            extra = "  •  Сон " + minLeft + "м";
+        }
+        hudSubtitle.setText(stateText + "  •  " + modeLabel + extra);
         liveDot.setBackground(roundRect(dotColor, Color.TRANSPARENT, 0, 4));
     }
 
@@ -806,10 +914,21 @@ public class MainActivity extends Activity {
         String qualityLabel = weak
                 ? "Качество: Эконом 480p (слабый Wi-Fi)"
                 : "Качество: Авто (до Full HD)";
+        String aspectLabel = "Экран: " + getResizeModeLabel();
+        String sleepLabel = sleepMinutes > 0
+                ? "Таймер сна: " + sleepMinutes + " мин"
+                : "Таймер сна: выкл";
         String currentVer = getAppVersionName();
         ArrayList<String> menu = new ArrayList<>();
         menu.add(qualityLabel);
-        menu.add("Обновить каталог Worker");
+        menu.add(aspectLabel);
+        menu.add(sleepLabel);
+        menu.add("Поиск канала");
+        if (previousChannel != null) {
+            menu.add("Назад на канал: " + previousChannel.name);
+        }
+        menu.add("Перезапустить текущий поток");
+        menu.add("Обновить каталог Worker (" + channels.size() + " кан.)");
         menu.add("Импорт другого M3U (ссылка)");
         if (adultEnabledRemotely) {
             menu.add(adultUnlocked ? "🔓 Заблокировать раздел 18+" : "🔒 Открыть раздел 18+ (PIN)");
@@ -819,7 +938,7 @@ public class MainActivity extends Activity {
         menu.add("Управление с пульта");
 
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Настройки UZ SMART TV")
+                .setTitle("Настройки UZ SMART TV v" + currentVer)
                 .setItems(menu.toArray(new String[0]), (dialog, which) -> {
                     String picked = menu.get(which);
                     if (which == 0) {
@@ -827,6 +946,22 @@ public class MainActivity extends Activity {
                         prefs.edit().putBoolean("weak", weak).apply();
                         applyQuality();
                         showHud();
+                    } else if (picked.startsWith("Экран:")) {
+                        cycleResizeMode();
+                    } else if (picked.startsWith("Таймер сна:")) {
+                        showSleepTimerDialog();
+                    } else if (picked.startsWith("Поиск канала")) {
+                        showSearchDialog();
+                    } else if (picked.startsWith("Назад на канал:")) {
+                        if (previousChannel != null) {
+                            play(previousChannel);
+                        }
+                    } else if (picked.startsWith("Перезапустить текущий")) {
+                        if (current != null) {
+                            retries = 0;
+                            startStream();
+                            showHud();
+                        }
                     } else if (picked.startsWith("Обновить каталог")) {
                         fetchRemoteConfig(false);
                         syncDefaultCatalog(true);
@@ -844,6 +979,8 @@ public class MainActivity extends Activity {
                         prefs.edit().remove("import").apply();
                         lockAdultSection(null);
                         reloadAllChannels("");
+                        searchQuery = "";
+                        updateSearchButton();
                         favFilterOn = false;
                         updateFavFilterButton();
                         rebuild();
@@ -855,14 +992,106 @@ public class MainActivity extends Activity {
                         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                                 .setTitle("Пульт ТВ")
                                 .setMessage("• Вверх / Вниз (или CH+/CH-) — переключение каналов\n"
+                                        + "• Цифры 0–9 — прямой ввод номера канала\n"
                                         + "• Вправо из списка — кнопки ☆ и ⛶ на плеере\n"
                                         + "• OK / Play — пауза и запуск (в полном экране)\n"
-                                        + "• Влево / Back / Menu — открыть список каналов")
+                                        + "• Влево / Back / Menu — открыть список каналов\n"
+                                        + "• Кнопка «Поиск» вверху — быстрый поиск")
                                 .setPositiveButton("Понятно", null)
                                 .show();
                     }
                 })
                 .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private String getResizeModeLabel() {
+        if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+            return "Заполнить (ZOOM)";
+        } else if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FILL) {
+            return "Растянуть (FILL)";
+        }
+        return "Вписать (FIT)";
+    }
+
+    private void cycleResizeMode() {
+        if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM;
+        } else if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL;
+        } else {
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT;
+        }
+        prefs.edit().putInt("resize_mode", resizeMode).apply();
+        if (video != null) {
+            video.setResizeMode(resizeMode);
+        }
+        updateHudText("Экран: " + getResizeModeLabel(), COL_LIVE);
+        showHud();
+    }
+
+    private void showSleepTimerDialog() {
+        final int[] options = {0, 15, 30, 60, 90};
+        String[] labels = {"Выключен", "15 минут", "30 минут", "60 минут", "90 минут"};
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Таймер сна")
+                .setItems(labels, (d, which) -> {
+                    handler.removeCallbacks(sleepCheckTask);
+                    sleepMinutes = options[which];
+                    if (sleepMinutes > 0) {
+                        sleepDeadlineMs = System.currentTimeMillis() + sleepMinutes * 60_000L;
+                        handler.postDelayed(sleepCheckTask, 15_000L);
+                        updateHudText("Таймер сна: " + sleepMinutes + " мин", COL_LIVE);
+                    } else {
+                        sleepDeadlineMs = 0L;
+                        updateHudText("Таймер сна выключен", COL_LIVE);
+                    }
+                    showHud();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void updateSearchButton() {
+        if (searchBtn == null) {
+            return;
+        }
+        if (searchQuery.isEmpty()) {
+            searchBtn.setText("Поиск");
+            searchBtn.setBackground(focusableBg(COL_SURFACE, Color.parseColor("#243147"), COL_BORDER, 9));
+        } else {
+            searchBtn.setText("× " + (searchQuery.length() > 8 ? searchQuery.substring(0, 8) + "…" : searchQuery));
+            searchBtn.setBackground(focusableBg(Color.parseColor("#1D3B56"), Color.parseColor("#244A6C"), COL_ACCENT, 9));
+        }
+    }
+
+    private void showSearchDialog() {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(searchQuery);
+        input.setHint("Название или категория (например: музыка)");
+        input.setTextColor(COL_TEXT_PRIMARY);
+        input.setHintTextColor(COL_TEXT_SECONDARY);
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Поиск канала")
+                .setView(input)
+                .setNeutralButton("Сбросить", (d, w) -> {
+                    searchQuery = "";
+                    updateSearchButton();
+                    refresh();
+                })
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Найти", (d, w) -> {
+                    searchQuery = input.getText().toString().trim().toLowerCase(Locale.ROOT);
+                    updateSearchButton();
+                    refresh();
+                    if (!shown.isEmpty()) {
+                        list.setSelection(0);
+                        list.requestFocus();
+                    }
+                    updateHudText(searchQuery.isEmpty() ? "Все каналы" : "Найдено: " + shown.size(), COL_LIVE);
+                    showHud();
+                })
                 .show();
     }
 
@@ -970,7 +1199,7 @@ public class MainActivity extends Activity {
         tracks = new DefaultTrackSelector(this);
 
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setUserAgent("UZSmartTV/1.5.4")
+                .setUserAgent("UZSmartTV/" + getAppVersionName())
                 .setConnectTimeoutMs(12_000)
                 .setReadTimeoutMs(20_000)
                 .setAllowCrossProtocolRedirects(true);
@@ -1047,6 +1276,14 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onVideoSizeChanged(VideoSize videoSize) {
+                if (videoSize.height > 0) {
+                    currentVideoRes = videoSize.height + "p";
+                    updateHudText(lastStateText, lastDotColor);
+                }
+            }
+
+            @Override
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
                     updateHudText("Буферизация…", COL_WARN);
@@ -1079,7 +1316,11 @@ public class MainActivity extends Activity {
         if (c == null || c.urls.isEmpty()) {
             return;
         }
+        if (current != null && current != c && !current.isAdult) {
+            previousChannel = current;
+        }
         current = c;
+        currentVideoRes = "";
         source = 0;
         retries = 0;
         generation++;
@@ -1109,6 +1350,23 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9 && !isFinishing()) {
+            int digit = keyCode - KeyEvent.KEYCODE_0;
+            if (dialBuffer.length() < 4) {
+                dialBuffer.append(digit);
+            }
+            if (dialBadge != null) {
+                dialBadge.setText(dialBuffer.toString());
+                dialBadge.setVisibility(View.VISIBLE);
+            }
+            handler.removeCallbacks(dialCommitTask);
+            handler.postDelayed(dialCommitTask, 1_200L);
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_LAST_CHANNEL && previousChannel != null) {
+            play(previousChannel);
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP
                 || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN
                 || (isFullscreen && (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN))) {
