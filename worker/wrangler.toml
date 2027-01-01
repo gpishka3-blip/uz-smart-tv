@@ -1,0 +1,7 @@
+name = "uz-smart-tv"
+main = "index.js"
+compatibility_date = "2026-01-01"
+[[d1_databases]]
+binding = "DB"
+database_name = "uz-smart-tv-db"
+database_id = "REPLACE_WITH_D1_ID"

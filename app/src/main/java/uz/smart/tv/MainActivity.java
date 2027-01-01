@@ -1,0 +1,1113 @@
+package uz.smart.tv;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import androidx.core.content.FileProvider;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.ui.PlayerView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLConnection;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class MainActivity extends Activity {
+
+    // Premium Dark OTT Palette
+    private static final int COL_BG = Color.parseColor("#080C14");
+    private static final int COL_SIDEBAR = Color.parseColor("#101622");
+    private static final int COL_SURFACE = Color.parseColor("#182132");
+    private static final int COL_SURFACE_ACTIVE = Color.parseColor("#17283D");
+    private static final int COL_BORDER = Color.parseColor("#253248");
+    private static final int COL_ACCENT = Color.parseColor("#38BDF8");
+    private static final int COL_TEXT_PRIMARY = Color.parseColor("#F1F5F9");
+    private static final int COL_TEXT_SECONDARY = Color.parseColor("#94A3B8");
+    private static final int COL_STAR_GOLD = Color.parseColor("#FBBF24");
+    private static final int COL_LIVE = Color.parseColor("#10B981");
+    private static final int COL_WARN = Color.parseColor("#F59E0B");
+    private static final int COL_ERR = Color.parseColor("#F43F5E");
+
+    private static final String GITHUB_RELEASES_API =
+            "https://api.github.com/repos/gpishka3-blip/uz-smart-tv/releases/latest";
+    private static final int MAX_PLAYLIST_BYTES = 4_000_000;
+    private static final int MAX_RETRIES = 5;
+    private static final long HUD_AUTO_HIDE_MS = 5_000L;
+    private static final Pattern GROUP_PATTERN = Pattern.compile("group-title=\"([^\"]*)\"");
+
+    static class Channel {
+        final String name;
+        final String group;
+        final ArrayList<String> urls = new ArrayList<>();
+
+        Channel(String name, String group) {
+            this.name = name;
+            this.group = group;
+        }
+    }
+
+    private final ArrayList<Channel> channels = new ArrayList<>();
+    private final ArrayList<Channel> shown = new ArrayList<>();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final HashSet<String> fav = new HashSet<>();
+
+    private ExoPlayer player;
+    private DefaultTrackSelector tracks;
+    private PlayerView video;
+    private ListView list;
+    private LinearLayout sidebar;
+    private View sidebarDivider;
+    private Spinner groups;
+    private ImageButton favFilterBtn;
+    private ChannelAdapter adapter;
+
+    // YouTube-style overlay HUD inside player
+    private LinearLayout bottomHud;
+    private View liveDot;
+    private TextView hudTitle;
+    private TextView hudSubtitle;
+    private ImageButton hudFavBtn;
+    private ImageButton hudFullscreenBtn;
+
+    private Channel current;
+    private int source = 0;
+    private int retries = 0;
+    private int generation = 0;
+    private boolean weak = true;
+    private boolean active = false;
+    private boolean favFilterOn = false;
+    private boolean isFullscreen = false;
+    private String lastStateText = "Готов";
+    private int lastDotColor = COL_LIVE;
+    private SharedPreferences prefs;
+
+    private final Runnable hideHudTask = () -> {
+        if (isFullscreen && bottomHud != null) {
+            bottomHud.setVisibility(View.GONE);
+        }
+    };
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable roundRect(int fillColor, int strokeColor, int strokeDp, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setCornerRadius(dp(radiusDp));
+        d.setColor(fillColor);
+        if (strokeDp > 0) {
+            d.setStroke(dp(strokeDp), strokeColor);
+        }
+        return d;
+    }
+
+    private StateListDrawable focusableBg(int normalColor, int pressedColor, int strokeColor, int radiusDp) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},
+                roundRect(pressedColor, COL_ACCENT, 2, radiusDp));
+        states.addState(new int[]{android.R.attr.state_pressed},
+                roundRect(pressedColor, COL_ACCENT, 1, radiusDp));
+        states.addState(new int[]{},
+                roundRect(normalColor, strokeColor, strokeColor == Color.TRANSPARENT ? 0 : 1, radiusDp));
+        return states;
+    }
+
+    private String read(InputStream in) throws IOException {
+        try (InputStream x = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = x.read(buf)) != -1) {
+                if (out.size() + n > MAX_PLAYLIST_BYTES) {
+                    throw new IOException("Playlist too large");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8");
+        }
+    }
+
+    private void parseIntoChannels(String content) {
+        if (content == null || content.isEmpty()) {
+            return;
+        }
+        String name = null;
+        String group = "Импорт";
+        for (String raw : content.split("\\r?\\n")) {
+            String line = raw.trim();
+            if (line.startsWith("#EXTINF:")) {
+                int comma = line.lastIndexOf(',');
+                name = comma >= 0 ? line.substring(comma + 1).trim() : null;
+                Matcher m = GROUP_PATTERN.matcher(line);
+                group = m.find() && !m.group(1).trim().isEmpty() ? m.group(1).trim() : "Импорт";
+            } else if (line.startsWith("https://") && name != null && !name.isEmpty()) {
+                Channel existing = null;
+                for (Channel c : channels) {
+                    if (c.name.equals(name) && c.group.equals(group)) {
+                        existing = c;
+                        break;
+                    }
+                }
+                if (existing == null) {
+                    existing = new Channel(name, group);
+                    channels.add(existing);
+                }
+                if (!existing.urls.contains(line)) {
+                    existing.urls.add(line);
+                }
+                name = null;
+            }
+        }
+    }
+
+    private void reloadAllChannels(String importedText) {
+        String prevName = current != null ? current.name : null;
+        String prevGroup = current != null ? current.group : null;
+        channels.clear();
+        try {
+            parseIntoChannels(read(getAssets().open("channels.m3u")));
+        } catch (IOException ignored) {
+        }
+        parseIntoChannels(importedText);
+
+        current = null;
+        if (prevName != null) {
+            for (Channel c : channels) {
+                if (c.name.equals(prevName) && c.group.equals(prevGroup)) {
+                    current = c;
+                    break;
+                }
+            }
+        }
+    }
+
+    private class ChannelAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return shown.size();
+        }
+
+        @Override
+        public Channel getItem(int position) {
+            return shown.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Channel ch = shown.get(position);
+            boolean isActive = (ch == current);
+            boolean isFav = fav.contains(ch.name);
+
+            LinearLayout row;
+            View accentBar;
+            TextView numView;
+            TextView nameView;
+            TextView groupView;
+            ImageView starView;
+
+            if (convertView == null) {
+                row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(4), dp(8), dp(10), dp(8));
+
+                accentBar = new View(MainActivity.this);
+                LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(3), dp(28));
+                barLp.rightMargin = dp(8);
+                row.addView(accentBar, barLp);
+
+                numView = new TextView(MainActivity.this);
+                numView.setTextSize(12);
+                numView.setTypeface(Typeface.MONOSPACE);
+                numView.setGravity(Gravity.END);
+                LinearLayout.LayoutParams numLp = new LinearLayout.LayoutParams(dp(24), LinearLayout.LayoutParams.WRAP_CONTENT);
+                numLp.rightMargin = dp(10);
+                row.addView(numView, numLp);
+
+                LinearLayout textCol = new LinearLayout(MainActivity.this);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+
+                nameView = new TextView(MainActivity.this);
+                nameView.setTextSize(14);
+                nameView.setSingleLine(true);
+                nameView.setEllipsize(TextUtils.TruncateAt.END);
+                textCol.addView(nameView);
+
+                groupView = new TextView(MainActivity.this);
+                groupView.setTextSize(11);
+                groupView.setSingleLine(true);
+                groupView.setEllipsize(TextUtils.TruncateAt.END);
+                textCol.addView(groupView);
+
+                row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                starView = new ImageView(MainActivity.this);
+                LinearLayout.LayoutParams starLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+                starLp.leftMargin = dp(6);
+                row.addView(starView, starLp);
+
+                row.setTag(new View[]{accentBar, numView, nameView, groupView, starView});
+            } else {
+                row = (LinearLayout) convertView;
+                View[] refs = (View[]) row.getTag();
+                accentBar = refs[0];
+                numView = (TextView) refs[1];
+                nameView = (TextView) refs[2];
+                groupView = (TextView) refs[3];
+                starView = (ImageView) refs[4];
+            }
+
+            row.setBackground(focusableBg(
+                    isActive ? COL_SURFACE_ACTIVE : Color.TRANSPARENT,
+                    COL_SURFACE,
+                    isActive ? Color.parseColor("#2B4C73") : Color.TRANSPARENT,
+                    10));
+
+            accentBar.setBackground(roundRect(isActive ? COL_ACCENT : Color.TRANSPARENT, Color.TRANSPARENT, 0, 2));
+
+            numView.setText(String.format(Locale.US, "%02d", position + 1));
+            numView.setTextColor(isActive ? COL_ACCENT : COL_TEXT_SECONDARY);
+
+            nameView.setText(ch.name);
+            nameView.setTextColor(isActive ? Color.WHITE : COL_TEXT_PRIMARY);
+            nameView.setTypeface(null, isActive ? Typeface.BOLD : Typeface.NORMAL);
+
+            groupView.setText(ch.group);
+            groupView.setTextColor(isActive ? Color.parseColor("#7DD3FC") : COL_TEXT_SECONDARY);
+
+            if (isFav) {
+                starView.setImageResource(R.drawable.ic_star_filled);
+                starView.setVisibility(View.VISIBLE);
+            } else {
+                starView.setVisibility(View.INVISIBLE);
+            }
+
+            return row;
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        prefs = getSharedPreferences("tv", MODE_PRIVATE);
+        fav.addAll(prefs.getStringSet("fav", new HashSet<>()));
+        weak = prefs.getBoolean("weak", true);
+
+        reloadAllChannels(prefs.getString("import", ""));
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(COL_BG);
+
+        // === LEFT SIDEBAR ===
+        sidebar = new LinearLayout(this);
+        sidebar.setOrientation(LinearLayout.VERTICAL);
+        sidebar.setBackgroundColor(COL_SIDEBAR);
+        sidebar.setPadding(dp(12), dp(12), dp(12), dp(8));
+        root.addView(sidebar, new LinearLayout.LayoutParams(dp(276), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        // Header row: Logo + Title + Settings gear
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(2), 0, 0, dp(10));
+
+        TextView badge = new TextView(this);
+        badge.setText("TV");
+        badge.setTextSize(11);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setTextColor(COL_BG);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(roundRect(COL_ACCENT, Color.TRANSPARENT, 0, 7));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        badgeLp.rightMargin = dp(8);
+        header.addView(badge, badgeLp);
+
+        TextView title = new TextView(this);
+        title.setText("UZ SMART TV");
+        title.setTextSize(16);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(COL_TEXT_PRIMARY);
+        header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton settingsBtn = new ImageButton(this);
+        settingsBtn.setImageResource(R.drawable.ic_settings);
+        settingsBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        settingsBtn.setBackground(focusableBg(COL_SURFACE, Color.parseColor("#243147"), COL_BORDER, 9));
+        settingsBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        settingsBtn.setContentDescription("Настройки");
+        settingsBtn.setOnClickListener(v -> showSettingsDialog());
+        header.addView(settingsBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        sidebar.addView(header);
+
+        // Filter row: Category Spinner ("Все") + Favorites star button right next to it
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams filterRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        filterRowLp.bottomMargin = dp(10);
+
+        groups = new Spinner(this);
+        groups.setBackground(focusableBg(COL_SURFACE, Color.parseColor("#243147"), COL_BORDER, 9));
+        groups.setPadding(dp(6), dp(2), dp(6), dp(2));
+        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        spinLp.rightMargin = dp(8);
+        filterRow.addView(groups, spinLp);
+
+        favFilterBtn = new ImageButton(this);
+        favFilterBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        favFilterBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        favFilterBtn.setContentDescription("Избранное");
+        favFilterBtn.setOnClickListener(v -> {
+            favFilterOn = !favFilterOn;
+            updateFavFilterButton();
+            refresh();
+        });
+        filterRow.addView(favFilterBtn, new LinearLayout.LayoutParams(dp(42), dp(38)));
+        updateFavFilterButton();
+
+        sidebar.addView(filterRow, filterRowLp);
+
+        // Subtle divider line under filters
+        View filterDiv = new View(this);
+        filterDiv.setBackgroundColor(COL_BORDER);
+        LinearLayout.LayoutParams fdLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        fdLp.bottomMargin = dp(6);
+        sidebar.addView(filterDiv, fdLp);
+
+        // Full-height Channel List (clean, zero clutter buttons at bottom!)
+        list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(dp(4));
+        list.setSelector(android.R.color.transparent);
+        list.setVerticalScrollBarEnabled(false);
+        adapter = new ChannelAdapter();
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < shown.size()) {
+                play(shown.get(position));
+            }
+        });
+        sidebar.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Vertical border between sidebar and video
+        sidebarDivider = new View(this);
+        sidebarDivider.setBackgroundColor(COL_BORDER);
+        root.addView(sidebarDivider, new LinearLayout.LayoutParams(dp(1), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        // === RIGHT PLAYER PANE (YouTube-style overlay) ===
+        FrameLayout playerPane = new FrameLayout(this);
+        playerPane.setBackgroundColor(Color.BLACK);
+        root.addView(playerPane, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        video = new PlayerView(this);
+        video.setUseController(false);
+        video.setKeepContentOnPlayerReset(true);
+        video.setBackgroundColor(Color.BLACK);
+        playerPane.addView(video, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Tap anywhere on video to show/hide HUD in fullscreen
+        video.setOnClickListener(v -> toggleHud());
+
+        // Bottom YouTube-style overlay bar with gradient scrim
+        bottomHud = new LinearLayout(this);
+        bottomHud.setOrientation(LinearLayout.HORIZONTAL);
+        bottomHud.setGravity(Gravity.CENTER_VERTICAL);
+        bottomHud.setPadding(dp(16), dp(22), dp(12), dp(12));
+        GradientDrawable scrim = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.TRANSPARENT, Color.parseColor("#B805080F"), Color.parseColor("#E605080F")});
+        bottomHud.setBackground(scrim);
+
+        liveDot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.rightMargin = dp(8);
+        liveDot.setBackground(roundRect(COL_LIVE, Color.TRANSPARENT, 0, 4));
+        bottomHud.addView(liveDot, dotLp);
+
+        LinearLayout hudTextCol = new LinearLayout(this);
+        hudTextCol.setOrientation(LinearLayout.VERTICAL);
+
+        hudTitle = new TextView(this);
+        hudTitle.setText("Выберите канал");
+        hudTitle.setTextSize(15);
+        hudTitle.setTypeface(null, Typeface.BOLD);
+        hudTitle.setTextColor(Color.WHITE);
+        hudTitle.setSingleLine(true);
+        hudTitle.setEllipsize(TextUtils.TruncateAt.END);
+        hudTextCol.addView(hudTitle);
+
+        hudSubtitle = new TextView(this);
+        hudSubtitle.setText("Эконом (480p)");
+        hudSubtitle.setTextSize(11);
+        hudSubtitle.setTextColor(Color.parseColor("#CBD5E1"));
+        hudSubtitle.setSingleLine(true);
+        hudTextCol.addView(hudSubtitle);
+
+        bottomHud.addView(hudTextCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Quick Favorite button on player HUD (next to fullscreen)
+        hudFavBtn = new ImageButton(this);
+        hudFavBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        hudFavBtn.setPadding(dp(9), dp(9), dp(9), dp(9));
+        hudFavBtn.setBackground(focusableBg(Color.parseColor("#660F172A"), Color.parseColor("#AA1E293B"), Color.TRANSPARENT, 8));
+        hudFavBtn.setContentDescription("Добавить в избранное");
+        hudFavBtn.setOnClickListener(v -> {
+            if (current != null) {
+                if (!fav.add(current.name)) {
+                    fav.remove(current.name);
+                }
+                prefs.edit().putStringSet("fav", new HashSet<>(fav)).apply();
+                updateHudFavIcon();
+                refresh();
+                scheduleHudHide();
+            }
+        });
+        LinearLayout.LayoutParams hFavLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        hFavLp.rightMargin = dp(6);
+        bottomHud.addView(hudFavBtn, hFavLp);
+
+        // YouTube-style Fullscreen toggle button in bottom-right corner
+        hudFullscreenBtn = new ImageButton(this);
+        hudFullscreenBtn.setImageResource(R.drawable.ic_fullscreen);
+        hudFullscreenBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        hudFullscreenBtn.setPadding(dp(9), dp(9), dp(9), dp(9));
+        hudFullscreenBtn.setBackground(focusableBg(Color.parseColor("#660F172A"), Color.parseColor("#AA1E293B"), Color.TRANSPARENT, 8));
+        hudFullscreenBtn.setContentDescription("Полный экран");
+        hudFullscreenBtn.setOnClickListener(v -> setFullscreen(!isFullscreen));
+        bottomHud.addView(hudFullscreenBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        playerPane.addView(bottomHud, hudLp);
+
+        setContentView(root);
+        rebuild();
+        updateHudFavIcon();
+        handler.postDelayed(() -> checkForUpdates(false), 4_000L);
+    }
+
+    private void updateFavFilterButton() {
+        favFilterBtn.setImageResource(favFilterOn ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
+        favFilterBtn.setBackground(focusableBg(
+                favFilterOn ? Color.parseColor("#33FBBF24") : COL_SURFACE,
+                Color.parseColor("#44FBBF24"),
+                favFilterOn ? COL_STAR_GOLD : COL_BORDER,
+                9));
+    }
+
+    private void updateHudFavIcon() {
+        boolean isFav = current != null && fav.contains(current.name);
+        hudFavBtn.setImageResource(isFav ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
+    }
+
+    private void setFullscreen(boolean enable) {
+        isFullscreen = enable;
+        sidebar.setVisibility(enable ? View.GONE : View.VISIBLE);
+        sidebarDivider.setVisibility(enable ? View.GONE : View.VISIBLE);
+        hudFullscreenBtn.setImageResource(enable ? R.drawable.ic_fullscreen_exit : R.drawable.ic_fullscreen);
+        showHud();
+        if (!enable) {
+            list.requestFocus();
+        }
+    }
+
+    private void showHud() {
+        bottomHud.setVisibility(View.VISIBLE);
+        scheduleHudHide();
+    }
+
+    private void toggleHud() {
+        if (!isFullscreen) {
+            return;
+        }
+        if (bottomHud.getVisibility() == View.VISIBLE) {
+            handler.removeCallbacks(hideHudTask);
+            bottomHud.setVisibility(View.GONE);
+        } else {
+            showHud();
+        }
+    }
+
+    private void scheduleHudHide() {
+        handler.removeCallbacks(hideHudTask);
+        if (isFullscreen) {
+            handler.postDelayed(hideHudTask, HUD_AUTO_HIDE_MS);
+        }
+    }
+
+    private void rebuild() {
+        LinkedHashSet<String> groupSet = new LinkedHashSet<>();
+        groupSet.add("Все");
+        for (Channel c : channels) {
+            groupSet.add(c.group);
+        }
+        ArrayAdapter<String> spinAdapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, new ArrayList<>(groupSet)) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(COL_TEXT_PRIMARY);
+                tv.setTextSize(13);
+                tv.setPadding(dp(8), dp(4), dp(8), dp(4));
+                return tv;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setBackgroundColor(COL_SURFACE);
+                tv.setTextColor(COL_TEXT_PRIMARY);
+                tv.setTextSize(14);
+                tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+                return tv;
+            }
+        };
+        spinAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        groups.setAdapter(spinAdapter);
+        groups.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                refresh();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        refresh();
+    }
+
+    private void refresh() {
+        shown.clear();
+        Object selected = groups.getSelectedItem();
+        String g = selected != null ? String.valueOf(selected) : "Все";
+        for (Channel c : channels) {
+            boolean matchesGroup = "Все".equals(g) || g.equals(c.group);
+            boolean matchesFav = !favFilterOn || fav.contains(c.name);
+            if (matchesGroup && matchesFav) {
+                shown.add(c);
+            }
+        }
+        adapter.notifyDataSetChanged();
+    }
+
+    private void applyQuality() {
+        if (tracks != null) {
+            DefaultTrackSelector.Parameters.Builder builder = tracks.buildUponParameters();
+            builder.setMaxVideoSize(weak ? 854 : 1920, weak ? 480 : 1080)
+                    .setMaxVideoBitrate(weak ? 1_200_000 : 8_000_000)
+                    .setExceedVideoConstraintsIfNecessary(true);
+            tracks.setParameters(builder);
+        }
+        updateHudText(lastStateText, lastDotColor);
+    }
+
+    private void updateHudText(String stateText, int dotColor) {
+        lastStateText = stateText;
+        lastDotColor = dotColor;
+        hudTitle.setText(current == null ? "Выберите канал" : current.name);
+        String modeLabel = weak ? "Эконом 480p" : "Авто HD";
+        hudSubtitle.setText(stateText + "  •  " + modeLabel);
+        liveDot.setBackground(roundRect(dotColor, Color.TRANSPARENT, 0, 4));
+    }
+
+    private void showSettingsDialog() {
+        String qualityLabel = weak
+                ? "Качество: Эконом 480p (слабый Wi-Fi)"
+                : "Качество: Авто (до Full HD)";
+        String currentVer = getAppVersionName();
+        String[] items = new String[]{
+                qualityLabel,
+                "Импорт M3U / каталог Worker",
+                "Проверить обновления (v" + currentVer + ")",
+                "Сбросить загруженный плейлист",
+                "Управление с пульта"
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Настройки UZ SMART TV")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        weak = !weak;
+                        prefs.edit().putBoolean("weak", weak).apply();
+                        applyQuality();
+                        showHud();
+                    } else if (which == 1) {
+                        importDialog();
+                    } else if (which == 2) {
+                        checkForUpdates(true);
+                    } else if (which == 3) {
+                        prefs.edit().remove("import").apply();
+                        reloadAllChannels("");
+                        favFilterOn = false;
+                        updateFavFilterButton();
+                        rebuild();
+                        if (!channels.isEmpty() && current == null) {
+                            play(channels.get(0));
+                        }
+                        updateHudText("Стартовый список", COL_LIVE);
+                    } else if (which == 4) {
+                        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                                .setTitle("Пульт ТВ")
+                                .setMessage("• Вверх / Вниз (или CH+/CH-) — переключение каналов\n"
+                                        + "• OK / Play — пауза и запуск (в полном экране)\n"
+                                        + "• Back / Menu — открыть список каналов\n"
+                                        + "• Кнопка ⛶ справа внизу — полный экран")
+                                .setPositiveButton("Понятно", null)
+                                .show();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void importDialog() {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("https://…/playlist.m3u");
+        input.setTextColor(COL_TEXT_PRIMARY);
+        input.setHintTextColor(COL_TEXT_SECONDARY);
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Импорт HTTPS M3U плейлиста")
+                .setView(input)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Загрузить", (d, w) -> {
+                    String url = input.getText().toString().trim();
+                    if (!url.startsWith("https://")) {
+                        updateHudText("Требуется HTTPS-ссылка", COL_ERR);
+                        return;
+                    }
+                    updateHudText("Загрузка каталога…", COL_WARN);
+                    new Thread(() -> {
+                        try {
+                            URLConnection conn = new URL(url).openConnection();
+                            conn.setConnectTimeout(10_000);
+                            conn.setReadTimeout(15_000);
+                            String s = read(conn.getInputStream());
+                            if (!s.startsWith("#EXTM3U") || s.contains("#EXT-X-TARGETDURATION")) {
+                                throw new IOException("Not a playlist");
+                            }
+                            runOnUiThread(() -> {
+                                if (isFinishing()) {
+                                    return;
+                                }
+                                prefs.edit().putString("import", s).apply();
+                                reloadAllChannels(s);
+                                rebuild();
+                                updateHudText("Загружено: " + channels.size() + " кан.", COL_LIVE);
+                            });
+                        } catch (Exception ex) {
+                            runOnUiThread(() -> updateHudText("Ошибка загрузки каталога", COL_ERR));
+                        }
+                    }).start();
+                })
+                .show();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        active = true;
+        tracks = new DefaultTrackSelector(this);
+
+        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setUserAgent("UZSmartTV/1.2.0")
+                .setConnectTimeoutMs(12_000)
+                .setReadTimeoutMs(20_000)
+                .setAllowCrossProtocolRedirects(true);
+
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(20_000, 45_000, 3_000, 6_000)
+                .setTargetBufferBytes(16_000_000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
+
+        player = new ExoPlayer.Builder(this)
+                .setTrackSelector(tracks)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
+                .setLoadControl(loadControl)
+                .build();
+
+        video.setPlayer(player);
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                if (!active || current == null || current.urls.isEmpty()) {
+                    return;
+                }
+                final int token = generation;
+                if (retries++ >= MAX_RETRIES) {
+                    updateHudText("Источник недоступен", COL_ERR);
+                    showHud();
+                    return;
+                }
+                source = (source + 1) % current.urls.size();
+                updateHudText("Переподключение… " + retries + "/" + MAX_RETRIES, COL_WARN);
+                showHud();
+                long delayMs = Math.min(15_000L, 2_000L * retries);
+                handler.postDelayed(() -> {
+                    if (active && generation == token) {
+                        startStream();
+                    }
+                }, delayMs);
+            }
+
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_BUFFERING) {
+                    updateHudText("Буферизация…", COL_WARN);
+                } else if (state == Player.STATE_READY) {
+                    retries = 0;
+                    updateHudText("В эфире", COL_LIVE);
+                }
+            }
+        });
+
+        applyQuality();
+        if (current == null) {
+            String last = prefs.getString("last", "");
+            for (Channel c : channels) {
+                if (c.name.equals(last)) {
+                    current = c;
+                    break;
+                }
+            }
+            if (current == null && !channels.isEmpty()) {
+                current = channels.get(0);
+            }
+        }
+        if (current != null) {
+            play(current);
+        }
+    }
+
+    private void play(Channel c) {
+        if (c == null || c.urls.isEmpty()) {
+            return;
+        }
+        current = c;
+        source = 0;
+        retries = 0;
+        generation++;
+        prefs.edit().putString("last", c.name).apply();
+        updateHudFavIcon();
+        adapter.notifyDataSetChanged();
+        startStream();
+        showHud();
+    }
+
+    private void startStream() {
+        if (player == null || current == null || current.urls.isEmpty()) {
+            return;
+        }
+        String url = current.urls.get(source);
+        MediaItem.Builder item = new MediaItem.Builder().setUri(url);
+        if (url.toLowerCase(Locale.US).contains(".m3u8")) {
+            item.setMimeType(MimeTypes.APPLICATION_M3U8);
+        }
+        player.setMediaItem(item.build());
+        player.prepare();
+        player.play();
+        updateHudText("Подключение…", COL_WARN);
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP
+                || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN
+                || (isFullscreen && (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN))) {
+            if (!shown.isEmpty()) {
+                int idx = shown.indexOf(current);
+                int delta = (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_CHANNEL_UP) ? 1 : -1;
+                play(shown.get((idx + delta + shown.size()) % shown.size()));
+            }
+            return true;
+        }
+        if ((keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                && isFullscreen && player != null) {
+            if (player.isPlaying()) {
+                player.pause();
+                updateHudText("Пауза", COL_WARN);
+            } else {
+                player.play();
+                updateHudText("В эфире", COL_LIVE);
+            }
+            showHud();
+            return true;
+        }
+        if ((keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU) && isFullscreen) {
+            setFullscreen(false);
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    protected void onStop() {
+        active = false;
+        generation++;
+        handler.removeCallbacksAndMessages(null);
+        video.setPlayer(null);
+        if (player != null) {
+            player.release();
+            player = null;
+        }
+        super.onStop();
+    }
+
+    // === GITHUB AUTO-UPDATER ===
+    private String getAppVersionName() {
+        try {
+            PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pInfo.versionName != null ? pInfo.versionName : "1.0.0";
+        } catch (Exception e) {
+            return "1.0.0";
+        }
+    }
+
+    private boolean isNewerVersion(String remoteTag, String localVer) {
+        String r = remoteTag.replaceFirst("^[vV]", "").trim();
+        String l = localVer.replaceFirst("^[vV]", "").trim();
+        String[] rp = r.split("[^0-9]+");
+        String[] lp = l.split("[^0-9]+");
+        int max = Math.max(rp.length, lp.length);
+        for (int i = 0; i < max; i++) {
+            int rv = (i < rp.length && !rp[i].isEmpty()) ? Integer.parseInt(rp[i]) : 0;
+            int lv = (i < lp.length && !lp[i].isEmpty()) ? Integer.parseInt(lp[i]) : 0;
+            if (rv != lv) {
+                return rv > lv;
+            }
+        }
+        return false;
+    }
+
+    private void checkForUpdates(boolean manual) {
+        if (manual) {
+            updateHudText("Проверка обновлений…", COL_WARN);
+            showHud();
+        }
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(GITHUB_RELEASES_API).openConnection();
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("User-Agent", "UZSmartTV/" + getAppVersionName());
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(12_000);
+                int code = conn.getResponseCode();
+                if (code == 404) {
+                    if (manual) {
+                        runOnUiThread(() -> showInfoDialog(
+                                "Обновления недоступны",
+                                "Релизы не найдены или репозиторий Private.\n\n"
+                                        + "Чтобы обновления приходили автоматически, сделайте репозиторий Public "
+                                        + "на GitHub и запустите сборку Actions."));
+                    }
+                    return;
+                }
+                if (code != 200) {
+                    if (manual) {
+                        runOnUiThread(() -> updateHudText("Ошибка проверки: HTTP " + code, COL_ERR));
+                    }
+                    return;
+                }
+                String body = read(conn.getInputStream());
+                JSONObject json = new JSONObject(body);
+                String tagName = json.optString("tag_name", "");
+                JSONArray assets = json.optJSONArray("assets");
+                String apkUrl = null;
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject asset = assets.getJSONObject(i);
+                        String aName = asset.optString("name", "").toLowerCase(Locale.US);
+                        if (aName.endsWith(".apk")) {
+                            apkUrl = asset.optString("browser_download_url", null);
+                            break;
+                        }
+                    }
+                }
+                final String foundUrl = apkUrl;
+                final String foundTag = tagName;
+                final String localVer = getAppVersionName();
+                runOnUiThread(() -> {
+                    if (isFinishing()) {
+                        return;
+                    }
+                    if (foundUrl != null && !foundUrl.isEmpty() && isNewerVersion(foundTag, localVer)) {
+                        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                                .setTitle("Доступно обновление " + foundTag)
+                                .setMessage("Установлена версия v" + localVer
+                                        + ". Скачать и установить " + foundTag + "?")
+                                .setNegativeButton("Позже", null)
+                                .setPositiveButton("Обновить", (d, w) -> startApkDownload(foundUrl, foundTag))
+                                .show();
+                    } else if (manual) {
+                        updateHudText("У вас актуальная версия v" + localVer, COL_LIVE);
+                        showInfoDialog("Обновлений нет", "У вас установлена последняя версия v" + localVer + ".");
+                    }
+                });
+            } catch (Exception ex) {
+                if (manual) {
+                    runOnUiThread(() -> updateHudText("Не удалось проверить обновления", COL_ERR));
+                }
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }).start();
+    }
+
+    private void startApkDownload(String url, String tagName) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Разрешение на установку")
+                    .setMessage("Для автообновления разрешите UZ SMART TV установку из неизвестных источников, "
+                            + "затем снова нажмите «Проверить обновления».")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Открыть настройки", (d, w) -> {
+                        Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    })
+                    .show();
+            return;
+        }
+        updateHudText("Скачивание " + tagName + "…", COL_WARN);
+        showHud();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                File dir = new File(getCacheDir(), "updates");
+                if (!dir.exists()) {
+                    dir.mkdirs();
+                }
+                File apkFile = new File(dir, "update.apk");
+                if (apkFile.exists()) {
+                    apkFile.delete();
+                }
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(15_000);
+                conn.setReadTimeout(30_000);
+                int total = conn.getContentLength();
+                long downloaded = 0;
+                int lastPct = -1;
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(apkFile)) {
+                    byte[] buf = new byte[16_384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        downloaded += n;
+                        if (total > 0) {
+                            int pct = (int) ((downloaded * 100L) / total);
+                            if (pct != lastPct && (pct % 10 == 0 || pct == 100)) {
+                                lastPct = pct;
+                                final int displayPct = pct;
+                                runOnUiThread(() -> updateHudText("Скачивание " + tagName + ": " + displayPct + "%", COL_WARN));
+                            }
+                        }
+                    }
+                }
+                if (apkFile.length() < 10_000) {
+                    throw new IOException("Downloaded file too small");
+                }
+                runOnUiThread(() -> installApk(apkFile));
+            } catch (Exception ex) {
+                runOnUiThread(() -> updateHudText("Ошибка скачивания обновления", COL_ERR));
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }).start();
+    }
+
+    private void installApk(File apkFile) {
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ex) {
+            updateHudText("Не удалось открыть установщик", COL_ERR);
+        }
+    }
+
+    private void showInfoDialog(String title, String message) {
+        if (isFinishing()) {
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show();
+    }
+}
