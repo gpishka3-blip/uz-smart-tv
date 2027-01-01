@@ -1,0 +1,12 @@
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Россия 1','Россия','https://live.smotrim.ru/vgtrk/0/russia1-hd/index.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Россия 24','Россия','https://live.smotrim.ru/vgtrk/0/russia24-hd/index.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Россия 24','Россия','https://stream.smotrim.ru/hls2/russia24_int/playlist_3.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('ТВ Центр','Россия','https://tvc-hls.cdnvideo.ru/tvc-res/smil:vd9221.smil/playlist.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('ТВК 24','Россия','https://air.tvk6.ru/tvk24/playlist.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('С1 Сургут','Россия','https://sitv.ru/hls/stv.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Майдан','Россия','https://live-maidantv.cdnvideo.ru/maidantv/maidantv.smil/playlist.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Беларусь 1','Беларусь','https://ngtrk.dc.beltelecom.by/ngtrk/smil:belarus1.smil/playlist.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Беларусь 2','Беларусь','https://ngtrk.dc.beltelecom.by/ngtrk/smil:belarus2.smil/playlist.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Беларусь 3','Беларусь','https://ngtrk.dc.beltelecom.by/ngtrk/smil:belarus3.smil/playlist.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('Беларусь 24','Беларусь','https://ngtrk.dc.beltelecom.by/ngtrk/smil:belarus24.smil/playlist.m3u8');
+INSERT OR IGNORE INTO channels(name,country,url) VALUES('СТВ','Беларусь','https://ctv.dc.beltelecom.by/ctv/ctv.stream/playlist.m3u8');
